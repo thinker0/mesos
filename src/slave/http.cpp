@@ -4434,6 +4434,7 @@ Future<Response> Http::launchNestedContainerSession(
   CHECK(call.has_launch_nested_container_session());
 
   bool enabled = false;
+#ifdef __linux__
   if (slave->flags.agent_subsystems.isSome()) {
     const vector<string> subsystems =
       strings::tokenize(slave->flags.agent_subsystems.get(), ",");
@@ -4443,6 +4444,7 @@ Future<Response> Http::launchNestedContainerSession(
         subsystems.end(),
         CONTAINER_EXEC_AGENT_SUBSYSTEM) != subsystems.end();
   }
+#endif
 
   if (!enabled) {
     return Forbidden(

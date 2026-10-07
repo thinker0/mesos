@@ -251,7 +251,6 @@ TEST_F(MasterTest, AgentURLPrefixFlag)
     EXPECT_EQ("/test-prefix", agentUrlPrefix->value);
   }
 }
-}
 
 
 TEST_F(MasterTest, TaskRunning)

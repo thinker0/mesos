@@ -702,6 +702,8 @@ void Slave::initialize()
   install<RunTaskMessage>(
       &Slave::handleRunTaskMessage);
 
+  install<ReconcileTasksMessage>(&Slave::reconcileTask);
+
   install<RunTaskGroupMessage>(
       &Slave::handleRunTaskGroupMessage);
 
@@ -1958,6 +1960,52 @@ void Slave::reregistered(
       }
     }
   }
+}
+
+
+void Slave::reconcileTask(
+    const UPID& from,
+    const ReconcileTasksMessage& request)
+{
+  if (master != from || state != RUNNING || request.statuses_size() != 1) {
+    return;
+  }
+
+  const TaskStatus& requested = request.statuses(0);
+  if (!requested.has_slave_id() || requested.slave_id() != info.id() ||
+      !requested.has_uuid() || !request.has_framework() ||
+      request.framework().id() != request.framework_id()) {
+    return;
+  }
+
+  Try<id::UUID> uuid = id::UUID::fromBytes(requested.uuid());
+  if (uuid.isError()) {
+    return;
+  }
+
+  mesos::TaskState taskState = TASK_LOST;
+  Framework* framework = getFramework(request.framework_id());
+  if (framework != nullptr && framework->state == Framework::RUNNING) {
+    Executor* executor = framework->getExecutor(requested.task_id());
+    if (executor != nullptr &&
+        executor->launchedTasks.contains(requested.task_id())) {
+      taskState = executor->launchedTasks.at(requested.task_id())->state();
+    } else if (framework->isPending(requested.task_id()) ||
+               (executor != nullptr &&
+                executor->queuedTasks.contains(requested.task_id()))) {
+      taskState = TASK_STAGING;
+    }
+  }
+
+  // Report a snapshot without changing tasks or their reliable update streams.
+  StatusUpdateMessage response;
+  response.mutable_update()->CopyFrom(protobuf::createStatusUpdate(
+      request.framework_id(), info.id(), requested.task_id(), taskState,
+      TaskStatus::SOURCE_SLAVE, uuid.get(),
+      "Reconciliation: current agent task snapshot",
+      TaskStatus::REASON_RECONCILIATION));
+  response.set_pid(self());
+  send(from, response);
 }
 
 

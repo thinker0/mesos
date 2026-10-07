@@ -82,6 +82,7 @@
 #include "master/authorization.hpp"
 #include "master/constants.hpp"
 #include "master/flags.hpp"
+#include "master/unknown_task_kill.hpp"
 #include "master/machine.hpp"
 #include "master/metrics.hpp"
 #include "master/validation.hpp"
@@ -437,7 +438,16 @@ public:
       const SlaveID& slaveId);
 
   void statusUpdate(
+      const process::UPID& from,
       StatusUpdateMessage&& statusUpdateMessage);
+
+  void expireUnknownTaskKillTarget();
+
+  void unknownTaskKillProbeTimeout(
+      const FrameworkID& frameworkId,
+      const TaskID& taskId,
+      const Option<SlaveID>& slaveId,
+      const std::string& uuid);
 
   void reconcileTasks(
       const process::UPID& from,
@@ -1978,6 +1988,10 @@ private:
       Master* master, const SlaveID& slaveId);
 
   const Flags flags;
+
+  Option<UnknownTaskKillTarget> unknownTaskKillTarget;
+  Option<process::Timer> unknownTaskKillExpirationTimer;
+  Option<process::Timer> unknownTaskKillProbeTimer;
 
   Http http;
 

@@ -1159,6 +1159,7 @@ libmesos_no_3rdparty_la_SOURCES +=					\
   master/detector/zookeeper.hpp						\
   master/flags.cpp							\
   master/flags.hpp							\
+  master/unknown_task_kill.hpp					\
   master/framework.cpp							\
   master/http.cpp							\
   master/machine.hpp							\
@@ -2735,6 +2736,8 @@ mesos_tests_SOURCES =						\
   tests/protobuf_utils_tests.cpp				\
   tests/rate_limiting_tests.cpp					\
   tests/reconciliation_tests.cpp				\
+  tests/unknown_task_kill_tests.cpp				\
+  tests/unknown_task_kill_policy_tests.cpp			\
   tests/registrar_tests.cpp					\
   tests/reservation_endpoints_tests.cpp				\
   tests/reservation_tests.cpp					\

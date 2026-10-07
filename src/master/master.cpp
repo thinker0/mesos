@@ -451,6 +451,20 @@ struct BoundedRateLimiter
 
 void Master::initialize()
 {
+  if (flags.unknown_task_kill_target.isSome()) {
+    Try<UnknownTaskKillTarget> target = UnknownTaskKillTarget::create(
+        flags.unknown_task_kill_target.get(), Clock::now());
+    if (target.isError()) {
+      EXIT(EXIT_FAILURE) << "Invalid --unknown_task_kill_target: "
+                         << target.error();
+    }
+    unknownTaskKillTarget = target.get();
+    unknownTaskKillExpirationTimer = delay(
+        target->expiresAt - Clock::now(),
+        self(),
+        &Self::expireUnknownTaskKillTarget);
+  }
+
   LOG(INFO) << "Master " << info_.id() << " (" << info_.hostname() << ")"
             << " started on " << string(self()).substr(7);
 
@@ -1252,6 +1266,14 @@ void Master::finalize()
 
   if (registryGcTimer.isSome()) {
     Clock::cancel(registryGcTimer.get());
+  }
+
+  if (unknownTaskKillExpirationTimer.isSome()) {
+    Clock::cancel(unknownTaskKillExpirationTimer.get());
+  }
+
+  if (unknownTaskKillProbeTimer.isSome()) {
+    Clock::cancel(unknownTaskKillProbeTimer.get());
   }
 
   terminate(whitelistWatcher);
@@ -3411,6 +3433,11 @@ void Master::disconnect(Framework* framework)
   CHECK_NOTNULL(framework);
   CHECK(framework->connected());
 
+  if (unknownTaskKillTarget.isSome() &&
+      unknownTaskKillTarget->frameworkId == framework->id()) {
+    unknownTaskKillTarget->forgetAgent();
+  }
+
   if (framework->active()) {
     deactivate(framework, true);
   }
@@ -3465,6 +3492,11 @@ void Master::deactivate(Framework* framework, bool rescind)
 void Master::disconnect(Slave* slave)
 {
   CHECK_NOTNULL(slave);
+
+  if (unknownTaskKillTarget.isSome() &&
+      unknownTaskKillTarget->slaveId == slave->id) {
+    unknownTaskKillTarget->forgetAgent();
+  }
 
   LOG(INFO) << "Disconnecting agent " << *slave;
 
@@ -3909,6 +3941,11 @@ void Master::addTask(
             << " on agent " << *slave;
 
   // Add the task to the framework and slave.
+  if (unknownTaskKillTarget.isSome() &&
+      unknownTaskKillTarget->matches(framework->id(), task.task_id())) {
+    unknownTaskKillTarget->invalidate();
+  }
+
   Task* t = new Task(protobuf::createTask(task, TASK_STAGING, framework->id()));
 
   slave->addTask(t);
@@ -5707,6 +5744,37 @@ void Master::kill(Framework* framework, const scheduler::Call::Kill& kill)
 
   Task* task = framework->getTask(taskId);
   if (task == nullptr) {
+    if (unknownTaskKillTarget.isSome() && framework->connected() &&
+        unknownTaskKillTarget->matches(framework->id(), taskId)) {
+      Slave* target = slaves.registered.get(unknownTaskKillTarget->slaveId);
+      const bool authenticatedFramework = !flags.authenticate_frameworks ||
+        (framework->pid().isSome()
+          ? authenticated.contains(framework->pid().get())
+          : (flags.authenticate_http_frameworks && framework->info.has_principal()));
+
+      if (authenticatedFramework && target != nullptr && target->connected &&
+          (!flags.authenticate_agents || authenticated.contains(target->pid)) &&
+          !slaves.reregistering.contains(target->id) &&
+          !slaves.removing.contains(target->id) &&
+          !slaves.markingUnreachable.contains(target->id) &&
+          !slaves.markingGone.contains(target->id) &&
+          unknownTaskKillTarget->consume(
+              framework->id(), taskId, slaveId, target->pid, Clock::now())) {
+        KillTaskMessage message;
+        message.mutable_framework_id()->CopyFrom(framework->id());
+        message.mutable_task_id()->CopyFrom(taskId);
+        if (kill.has_kill_policy()) {
+          message.mutable_kill_policy()->CopyFrom(kill.kill_policy());
+        }
+
+        LOG(INFO) << "Forwarding one approved unknown-task KILL for "
+                  << taskId << " of framework " << framework->id()
+                  << " to agent " << target->id;
+        send(target->pid, message);
+        return;
+      }
+    }
+
     LOG(WARNING) << "Cannot kill task " << taskId
                  << " of framework " << *framework
                  << " because it is unknown; performing reconciliation";
@@ -6579,6 +6647,16 @@ void Master::reregisterSlave(
   // However, this should very rarely happen in practice, and nobody seems to
   // have complained about it so far.
   const SlaveInfo& slaveInfo = reregisterSlaveMessage.slave();
+  if (unknownTaskKillTarget.isSome() &&
+      unknownTaskKillTarget->slaveId == slaveInfo.id()) {
+    unknownTaskKillTarget->forgetAgent();
+    foreach (const Task& task, reregisterSlaveMessage.tasks()) {
+      if (unknownTaskKillTarget->matches(task.framework_id(), task.task_id())) {
+        unknownTaskKillTarget->invalidate();
+      }
+    }
+  }
+
   if (slaves.reregistering.contains(slaveInfo.id())) {
     LOG(INFO)
       << "Ignoring reregister agent message from agent "
@@ -8143,14 +8221,21 @@ void Master::updateUnavailability(
 }
 
 
-// TODO(vinod): Since 0.22.0, we can use 'from' instead of 'pid'
-// because the status updates will be sent by the slave.
-//
 // TODO(vinod): Add a benchmark test for status update handling.
-void Master::statusUpdate(StatusUpdateMessage&& statusUpdateMessage)
+void Master::statusUpdate(
+    const UPID& from,
+    StatusUpdateMessage&& statusUpdateMessage)
 {
   const StatusUpdate& update = statusUpdateMessage.update();
   const UPID& pid = statusUpdateMessage.pid();
+
+  const bool internalProbeResponse = unknownTaskKillTarget.isSome() &&
+    unknownTaskKillTarget->recognizesProbe(update.uuid());
+  if (internalProbeResponse &&
+      (pid == UPID() || !update.status().has_uuid())) {
+    ++metrics->invalid_status_updates;
+    return;
+  }
 
   CHECK_NE(pid, UPID());
 
@@ -8199,6 +8284,88 @@ void Master::statusUpdate(StatusUpdateMessage&& statusUpdateMessage)
 
   Framework* framework = getFramework(update.framework_id());
 
+  const Option<Time> probeRequestedAt = unknownTaskKillTarget.isSome()
+    ? unknownTaskKillTarget->probeTime() : None();
+  const bool probeResponse = internalProbeResponse &&
+    unknownTaskKillTarget->matches(
+        update.framework_id(), update.status().task_id()) &&
+    unknownTaskKillTarget->slaveId == slave->id &&
+    from == slave->pid && pid == slave->pid && slave->connected &&
+    (!flags.authenticate_agents || authenticated.contains(from)) &&
+    framework != nullptr && framework->connected() &&
+    !slaves.reregistering.contains(slave->id) &&
+    !slaves.removing.contains(slave->id) &&
+    !slaves.markingUnreachable.contains(slave->id) &&
+    !slaves.markingGone.contains(slave->id) &&
+    update.status().source() == TaskStatus::SOURCE_SLAVE &&
+    update.status().reason() == TaskStatus::REASON_RECONCILIATION &&
+    update.status().uuid() == update.uuid() &&
+    unknownTaskKillTarget->probeResponse(update.uuid(), from, Clock::now());
+
+  if (internalProbeResponse) {
+    if (unknownTaskKillProbeTimer.isSome()) {
+      Clock::cancel(unknownTaskKillProbeTimer.get());
+      unknownTaskKillProbeTimer = None();
+    }
+
+    if (!probeResponse) {
+      ++metrics->invalid_status_updates;
+      return;
+    }
+
+    if (framework->getTask(update.status().task_id()) != nullptr ||
+        slave->getTask(update.framework_id(), update.status().task_id()) != nullptr) {
+      unknownTaskKillTarget->invalidate();
+      return;
+    }
+
+    if (update.status().state() == TASK_RUNNING) {
+      unknownTaskKillTarget->observe(
+          update.framework_id(), update.status().task_id(), slave->id,
+          from, probeRequestedAt.get());
+    } else {
+      unknownTaskKillTarget->invalidate();
+    }
+
+    // Probe replies are snapshots, not entries in the agent's update stream.
+    StatusUpdate snapshot = update;
+    snapshot.clear_uuid();
+    snapshot.mutable_status()->clear_uuid();
+    forward(snapshot, UPID(), framework);
+    return;
+  }
+
+  // Only the pinned, current agent can supply kill evidence.
+  // Keep forwarding behavior unchanged for all other status updates.
+  if (unknownTaskKillTarget.isSome() &&
+      unknownTaskKillTarget->matches(
+          update.framework_id(), update.status().task_id()) &&
+      unknownTaskKillTarget->slaveId == slave->id &&
+      from == slave->pid && pid == slave->pid && slave->connected &&
+      (!flags.authenticate_agents || authenticated.contains(from)) &&
+      framework != nullptr && framework->connected()) {
+    if (framework->getTask(update.status().task_id()) != nullptr ||
+        slave->getTask(
+            update.framework_id(), update.status().task_id()) != nullptr ||
+        protobuf::isTerminalState(update.status().state())) {
+      unknownTaskKillTarget->invalidate();
+    } else if (update.status().state() == TASK_RUNNING &&
+               update.status().reason() != TaskStatus::REASON_RECONCILIATION &&
+               update.timestamp() <= Clock::now().secs() &&
+               Clock::now().secs() - update.timestamp() <= Seconds(30).secs()) {
+      Try<Time> updateTime = Time::create(update.timestamp());
+      if (updateTime.isSome()) {
+        unknownTaskKillTarget->observe(
+            update.framework_id(), update.status().task_id(), slave->id,
+            from, updateTime.get());
+      } else {
+        unknownTaskKillTarget->forgetAgent();
+      }
+    } else {
+      unknownTaskKillTarget->forgetAgent();
+    }
+  }
+
   // A framework might not have reregistered upon a master failover or
   // got disconnected.
   if (framework != nullptr && framework->connected()) {
@@ -8231,6 +8398,44 @@ void Master::statusUpdate(StatusUpdateMessage&& statusUpdateMessage)
 
   validStatusUpdate
     ? metrics->valid_status_updates++ : metrics->invalid_status_updates++;
+}
+
+
+void Master::expireUnknownTaskKillTarget()
+{
+  if (unknownTaskKillTarget.isSome()) {
+    unknownTaskKillTarget->invalidate();
+  }
+}
+
+
+void Master::unknownTaskKillProbeTimeout(
+    const FrameworkID& frameworkId,
+    const TaskID& taskId,
+    const Option<SlaveID>& slaveId,
+    const string& uuid)
+{
+  unknownTaskKillProbeTimer = None();
+
+  if (unknownTaskKillTarget.isNone() ||
+      !unknownTaskKillTarget->finishProbeTimeout(uuid)) {
+    return;
+  }
+
+  Framework* framework = getFramework(frameworkId);
+  if (framework == nullptr || !framework->connected()) {
+    return;
+  }
+
+  scheduler::Call::Reconcile call;
+  scheduler::Call::Reconcile::Task* task = call.add_tasks();
+  task->mutable_task_id()->CopyFrom(taskId);
+  if (slaveId.isSome()) {
+    task->mutable_slave_id()->CopyFrom(slaveId.get());
+  }
+
+  // The single probe is already spent; use the unchanged non-kill fallback.
+  reconcile(framework, std::move(call));
 }
 
 
@@ -9049,6 +9254,41 @@ void Master::reconcile(
 
     Option<StatusUpdate> update = None();
     Task* task = framework->getTask(t.task_id());
+
+    if (task == nullptr && unknownTaskKillTarget.isSome() &&
+        unknownTaskKillTarget->matches(framework->id(), t.task_id()) &&
+        framework->connected()) {
+      Slave* target = slaves.registered.get(unknownTaskKillTarget->slaveId);
+      const bool authenticatedFramework = !flags.authenticate_frameworks ||
+        (framework->pid().isSome()
+          ? authenticated.contains(framework->pid().get())
+          : (flags.authenticate_http_frameworks && framework->info.has_principal()));
+
+      if (authenticatedFramework && target != nullptr && target->connected &&
+          (!flags.authenticate_agents || authenticated.contains(target->pid)) &&
+          !slaves.reregistering.contains(target->id) &&
+          !slaves.removing.contains(target->id) &&
+          !slaves.markingUnreachable.contains(target->id) &&
+          !slaves.markingGone.contains(target->id)) {
+        Option<string> uuid = unknownTaskKillTarget->probe(
+            framework->id(), t.task_id(), slaveId, target->pid, Clock::now());
+        if (uuid.isSome()) {
+          ReconcileTasksMessage probe;
+          probe.mutable_framework_id()->CopyFrom(framework->id());
+          probe.mutable_framework()->CopyFrom(framework->info);
+          TaskStatus* status = probe.add_statuses();
+          status->mutable_task_id()->CopyFrom(t.task_id());
+          status->mutable_slave_id()->CopyFrom(target->id);
+          status->set_state(TASK_RUNNING);
+          status->set_uuid(uuid.get());
+          send(target->pid, probe);
+          unknownTaskKillProbeTimer = delay(
+              Seconds(5), self(), &Self::unknownTaskKillProbeTimeout,
+              framework->id(), t.task_id(), slaveId, uuid.get());
+          continue;
+        }
+      }
+    }
 
     if (task != nullptr) {
       // (1) Task is known: send the latest status update state.
@@ -10402,6 +10642,11 @@ void Master::teardown(Framework* framework)
 
 void Master::removeFramework(Framework* framework)
 {
+  if (unknownTaskKillTarget.isSome() &&
+      unknownTaskKillTarget->frameworkId == framework->id()) {
+    unknownTaskKillTarget->invalidate();
+  }
+
   CHECK_NOTNULL(framework);
 
   LOG(INFO) << "Removing framework " << *framework;
@@ -10841,6 +11086,10 @@ void Master::_removeSlave(
 {
   CHECK_NOTNULL(slave);
   CHECK(slaves.removing.contains(slave->info.id()));
+  if (unknownTaskKillTarget.isSome() &&
+      unknownTaskKillTarget->slaveId == slave->id) {
+    unknownTaskKillTarget->invalidate();
+  }
   slaves.removing.erase(slave->info.id());
 
   CHECK(!registrarResult.isDiscarded());
@@ -10991,6 +11240,11 @@ void Master::__removeSlave(
     const string& message,
     const Option<TimeInfo>& unreachableTime)
 {
+  if (unknownTaskKillTarget.isSome() &&
+      unknownTaskKillTarget->slaveId == slave->id) {
+    unknownTaskKillTarget->invalidate();
+  }
+
   // We want to remove the slave first, to avoid the allocator
   // re-allocating the recovered resources.
   allocator->removeSlave(slave->id);

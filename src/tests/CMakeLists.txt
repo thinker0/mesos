@@ -194,6 +194,8 @@ if (NOT WIN32)
     persistent_volume_tests.cpp
     protobuf_utils_tests.cpp
     reconciliation_tests.cpp
+    unknown_task_kill_tests.cpp
+    unknown_task_kill_policy_tests.cpp
     registrar_tests.cpp
     reservation_endpoints_tests.cpp
     reservation_tests.cpp

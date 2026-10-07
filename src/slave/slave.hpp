@@ -350,6 +350,10 @@ public:
   // to ensure source field is set.
   void statusUpdate(StatusUpdate update, const Option<process::UPID>& pid);
 
+  void reconcileTask(
+      const process::UPID& from,
+      const ReconcileTasksMessage& request);
+
   // Called when the slave receives a `StatusUpdate` from an executor
   // and the slave needs to retrieve the container status for the
   // container associated with the executor.

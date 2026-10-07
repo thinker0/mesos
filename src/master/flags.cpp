@@ -240,6 +240,21 @@ mesos::internal::master::Flags::Flags()
       "If `false`, unauthenticated agents are also allowed to register.",
       false);
 
+  add(&Flags::unknown_task_kill_target,
+      "unknown_task_kill_target",
+      "Optional JSON object approving one unknown-task KILL delivery:\n"
+      "framework_id, task_id, agent_id (exact strings), and expires_at\n"
+      "(Unix epoch seconds, at most five minutes in the future). Disabled\n"
+      "when absent. Requires agent and framework authentication. A current\n"
+      "agent RUNNING report no older than 30 seconds is required. Consumed\n"
+      "on first delivery; no queued kill or retry. One exact read-only agent\n"
+      "probe can refresh evidence, with a five-second response deadline.\n"
+      "Probe replies do not schedule a kill. Existing scheduler KILLs,\n"
+      "including terminal-revival automation, can consume this approval.\n"
+      "Verify healthy serving and writer ownership before approving a target.\n"
+      "A master restart can replay an unexpired approval; remove the startup\n"
+      "flag after use. This is not an automatic cleanup policy.");
+
   // TODO(bmahler): Ideally, we remove this v0-style authentication
   // in favor of just using HTTP authentication at the libprocess
   // layer.

@@ -22,6 +22,7 @@
 #include <string>
 
 #include <stout/duration.hpp>
+#include <stout/json.hpp>
 #include <stout/option.hpp>
 #include <stout/path.hpp>
 
@@ -69,6 +70,7 @@ public:
   Option<std::string> weights;
   bool authenticate_frameworks;
   bool authenticate_agents;
+  Option<JSON::Object> unknown_task_kill_target;
   Duration authentication_v0_timeout;
   bool authenticate_http_readonly;
   bool authenticate_http_readwrite;
