@@ -3,17 +3,18 @@ MAINTAINER Kapil Arya <kapil@apache.org>
 
 # Fix CentOS 7 EOL repositories
 RUN sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-* && \
-    sed -i 's|#baseurl=http://mirror.centos.org/centos/$releasever|baseurl=http://vault.centos.org/centos/7|g' /etc/yum.repos.d/CentOS-* && \
-    sed -i 's|#baseurl=http://mirror.centos.org/altarch/$releasever|baseurl=http://vault.centos.org/altarch/7|g' /etc/yum.repos.d/CentOS-*
+    sed -i 's|#baseurl=http://mirror.centos.org/centos/$releasever|baseurl=https://archive.kernel.org/centos-vault/7.9.2009|g' /etc/yum.repos.d/CentOS-* && \
+    sed -i 's|#baseurl=http://mirror.centos.org/altarch/$releasever|baseurl=https://archive.kernel.org/centos-vault/altarch/7.9.2009|g' /etc/yum.repos.d/CentOS-* && \
+    rm -f /etc/yum.repos.d/CentOS-Sources.repo
 
 # Get curl.
 RUN yum install -y epel-release centos-release-scl && \
-    rm -f /etc/yum.repos.d/CentOS-SCLo-scl.repo && \
+    rm -f /etc/yum.repos.d/CentOS-SCLo-scl.repo /etc/yum.repos.d/CentOS-Sources.repo && \
     ARCH=$(uname -m) && \
-    if [ "$ARCH" = "x86_64" ]; then CENTOS_URL_PREFIX="centos/7"; else CENTOS_URL_PREFIX="altarch/7"; fi && \
+    if [ "$ARCH" = "x86_64" ]; then CENTOS_URL_PREFIX="7.9.2009"; else CENTOS_URL_PREFIX="altarch/7.9.2009"; fi && \
     sed -i 's/mirrorlist/#mirrorlist/g' /etc/yum.repos.d/CentOS-SCLo-*.repo && \
     sed -i 's|#baseurl|baseurl|g' /etc/yum.repos.d/CentOS-SCLo-*.repo && \
-    sed -i "s|http://mirror.centos.org/centos/7|http://vault.centos.org/${CENTOS_URL_PREFIX}|g" /etc/yum.repos.d/CentOS-SCLo-*.repo && \
+    sed -i "s|http://mirror.centos.org/centos/7|https://archive.kernel.org/centos-vault/${CENTOS_URL_PREFIX}|g" /etc/yum.repos.d/CentOS-SCLo-*.repo && \
     yum install -y              \
       curl                      \
       git                       \

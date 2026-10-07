@@ -2736,7 +2736,6 @@ mesos_tests_SOURCES =						\
   tests/protobuf_utils_tests.cpp				\
   tests/rate_limiting_tests.cpp					\
   tests/reconciliation_tests.cpp				\
-  tests/unknown_task_kill_tests.cpp				\
   tests/unknown_task_kill_policy_tests.cpp			\
   tests/registrar_tests.cpp					\
   tests/reservation_endpoints_tests.cpp				\

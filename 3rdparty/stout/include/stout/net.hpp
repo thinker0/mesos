@@ -122,8 +122,13 @@ inline Try<Bytes> contentLength(const std::string& url)
     return Error(curl_easy_strerror(curlErrorCode));
   }
 
+#ifdef CURLINFO_CONTENT_LENGTH_DOWNLOAD_T
   curl_off_t result;
   curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &result);
+#else
+  double result;
+  curl_easy_getinfo(curl, CURLINFO_CONTENT_LENGTH_DOWNLOAD, &result);
+#endif
 
   curl_easy_cleanup(curl);
 
