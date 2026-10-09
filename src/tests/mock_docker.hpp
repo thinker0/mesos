@@ -90,6 +90,12 @@ public:
           const std::string&,
           const Option<Duration>&));
 
+  MOCK_CONST_METHOD2(
+      kill,
+      process::Future<Nothing>(
+          const std::string&,
+          int));
+
   process::Future<Option<int>> _run(
       const Docker::RunOptions& runOptions,
       const process::Subprocess::IO& _stdout,
@@ -129,6 +135,13 @@ public:
       const Option<Duration>& retryInterval)
   {
     return Docker::inspect(containerName, retryInterval);
+  }
+
+  process::Future<Nothing> _kill(
+      const std::string& containerName,
+      int signal) const
+  {
+    return Docker::kill(containerName, signal);
   }
 };
 

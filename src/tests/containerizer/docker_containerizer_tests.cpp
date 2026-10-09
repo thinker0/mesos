@@ -5706,6 +5706,99 @@ TEST_F_TEMP_DISABLED_ON_WINDOWS(
       exists(docker, containerId.get(), ContainerState::RUNNING, false));
 }
 
+
+// Verify that DockerContainerizer::kill returns false for an unknown container
+// and delegates to Docker::kill with the specified signal for a known container.
+TEST_F(DockerContainerizerTest, KillContainer)
+{
+  MockDocker* mockDocker =
+    new MockDocker(tests::flags.docker, tests::flags.docker_socket);
+
+  Shared<Docker> docker(mockDocker);
+
+  slave::Flags flags = CreateSlaveFlags();
+  Fetcher fetcher(flags);
+
+  Try<ContainerLogger*> logger =
+    ContainerLogger::create(flags.container_logger);
+  ASSERT_SOME(logger);
+
+  DockerContainerizer dockerContainerizer(
+      flags,
+      &fetcher,
+      Owned<ContainerLogger>(logger.get()),
+      docker);
+
+  ContainerID unknownContainerId;
+  unknownContainerId.set_value(id::UUID::random().toString());
+
+  // Unknown container should return false.
+  Future<bool> killUnknown = dockerContainerizer.kill(unknownContainerId, SIGTERM);
+  AWAIT_READY(killUnknown);
+  EXPECT_FALSE(killUnknown.get());
+
+  // Positive test: set up a known recovered container.
+  ContainerID knownContainerId;
+  knownContainerId.set_value(id::UUID::random().toString());
+  string expectedContainerName = containerName(knownContainerId);
+
+  SlaveState slaveState;
+  slaveState.id.set_value("slave1");
+  FrameworkState frameworkState;
+  FrameworkID frameworkId;
+  frameworkId.set_value("framework1");
+
+  ExecutorID execId;
+  execId.set_value("exec1");
+
+  ExecutorState execState;
+  execState.latest = knownContainerId;
+
+  RunState runState;
+  runState.id = knownContainerId;
+  runState.forkedPid = 99999;
+
+  execState.runs.put(knownContainerId, runState);
+  frameworkState.executors.put(execId, execState);
+  slaveState.frameworks.put(frameworkId, frameworkState);
+
+  // Mock ps to return the container so recover considers it running.
+  Docker::Container inspectedContainer(
+      "",
+      "docker_id_123",
+      expectedContainerName,
+      Option<pid_t>::some(12345),
+      true,
+      None(),
+      None(),
+      std::vector<Docker::Device>(),
+      std::vector<std::string>(),
+      std::vector<std::string>(),
+      std::vector<std::string>());
+
+  EXPECT_CALL(*mockDocker, ps(true, Option<string>::some(slave::DOCKER_NAME_PREFIX)))
+    .WillOnce(Return(vector<Docker::Container>({inspectedContainer})));
+
+  Future<Nothing> recover = dockerContainerizer.recover(slaveState);
+  AWAIT_READY(recover);
+
+  // Expect Docker::kill to be called with the expected container name and signal.
+  EXPECT_CALL(*mockDocker, kill(expectedContainerName, SIGTERM))
+    .WillOnce(Return(Nothing()));
+
+  Future<bool> killKnown = dockerContainerizer.kill(knownContainerId, SIGTERM);
+  AWAIT_READY(killKnown);
+  EXPECT_TRUE(killKnown.get());
+
+  // Test already-exited container in Docker: should gracefully return false
+  EXPECT_CALL(*mockDocker, kill(expectedContainerName, SIGTERM))
+    .WillOnce(Return(Failure("Container is not running")));
+
+  Future<bool> killDead = dockerContainerizer.kill(knownContainerId, SIGTERM);
+  AWAIT_READY(killDead);
+  EXPECT_FALSE(killDead.get());
+}
+
 } // namespace tests {
 } // namespace internal {
 } // namespace mesos {

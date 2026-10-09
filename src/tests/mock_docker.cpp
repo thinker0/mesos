@@ -59,6 +59,9 @@ MockDocker::MockDocker(
 
   EXPECT_CALL(*this, inspect(_, _))
     .WillRepeatedly(Invoke(this, &MockDocker::_inspect));
+
+  EXPECT_CALL(*this, kill(_, _))
+    .WillRepeatedly(Invoke(this, &MockDocker::_kill));
 }
 
 

@@ -1055,6 +1055,18 @@ Future<Option<ContainerTermination>> DockerContainerizer::destroy(
 }
 
 
+Future<bool> DockerContainerizer::kill(
+    const ContainerID& containerId,
+    int signal)
+{
+  return dispatch(
+      process.get(),
+      &DockerContainerizerProcess::kill,
+      containerId,
+      signal);
+}
+
+
 Future<hashset<ContainerID>> DockerContainerizer::containers()
 {
   return dispatch(process.get(), &DockerContainerizerProcess::containers);
@@ -3255,6 +3267,82 @@ Future<Nothing> DockerContainerizerProcess::destroyTimeout(
   }
 
   return future;
+}
+
+
+Future<bool> DockerContainerizerProcess::kill(
+    const ContainerID& containerId,
+    int signal)
+{
+  if (containerId.has_parent()) {
+    if (!execSessions.contains(containerId)) {
+      LOG(WARNING) << "Attempted to kill unknown nested container "
+                   << containerId;
+      return false;
+    }
+
+    ExecSession* session = execSessions.at(containerId).get();
+    if (session->termination.future().isReady()) {
+      return false;
+    }
+
+    int status = os::kill(session->pid, signal);
+    if (status != 0) {
+      if (errno == ESRCH) {
+        LOG(INFO) << "Nested container process " << session->pid
+                  << " has already terminated";
+        return false;
+      }
+      return Failure("Unable to send signal to nested container: " +
+                     os::strerror(errno));
+    }
+
+    return true;
+  }
+
+  if (!containers_.contains(containerId)) {
+    LOG(WARNING) << "Attempted to kill unknown container " << containerId;
+    return false;
+  }
+
+  Container* container = containers_.at(containerId);
+
+  // If container is already destroying or terminated, return false.
+  if (container->state == Container::DESTROYING) {
+    LOG(WARNING) << "Container " << containerId << " is already destroying";
+    return false;
+  }
+
+  // If container has not yet reached RUNNING state (e.g. FETCHING, PULLING,
+  // MOUNTING), forcefully destroy it, matching MesosContainerizer::kill.
+  if (container->state != Container::RUNNING) {
+    LOG(WARNING) << "Unable to signal container " << containerId
+                 << " in " << container->state << " state, destroying it";
+    destroy(containerId);
+    return true;
+  }
+
+  LOG(INFO) << "Sending signal " << strsignal(signal) << " to container "
+            << containerId << " (" << container->containerName << ")";
+
+  // Docker CLI 'kill --signal=<signal> <container>' sends the signal
+  // to the main process inside the container.
+  return docker->kill(container->containerName, signal)
+    .then([]() -> Future<bool> {
+      return true;
+    })
+    .repair([containerId](const Future<bool>& future) -> Future<bool> {
+      // If the Docker CLI returns an error because the container is already
+      // dead or not running, gracefully treat it as not found / already killed.
+      string failure = future.failure();
+      if (strings::contains(failure, "is not running") ||
+          strings::contains(failure, "No such container")) {
+        LOG(INFO) << "Container " << containerId
+                  << " was already terminated in Docker";
+        return false;
+      }
+      return future;
+    });
 }
 
 

@@ -132,7 +132,7 @@ public:
     // Returns the DNS search domains set by "--dns-search" option.
     const std::vector<std::string> dnsSearch;
 
-  private:
+  public:
     Container(
         const std::string& _output,
         const std::string& _id,

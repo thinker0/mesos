@@ -123,6 +123,10 @@ public:
   process::Future<Option<mesos::slave::ContainerTermination>> destroy(
       const ContainerID& containerId) override;
 
+  process::Future<bool> kill(
+      const ContainerID& containerId,
+      int signal) override;
+
   process::Future<hashset<ContainerID>> containers() override;
 
   process::Future<Nothing> pruneImages(
@@ -183,6 +187,10 @@ public:
   virtual process::Future<Option<mesos::slave::ContainerTermination>> destroy(
       const ContainerID& containerId,
       bool killed = true); // process is either killed or reaped.
+
+  virtual process::Future<bool> kill(
+      const ContainerID& containerId,
+      int signal);
 
   virtual process::Future<Nothing> fetch(const ContainerID& containerId);
 
