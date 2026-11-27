@@ -70,6 +70,7 @@ extern "C" {
 #include "linux/cgroups2.hpp"
 #include "linux/fs.hpp"
 #include "linux/systemd.hpp"
+#include "slave/containerizer/mesos/isolators/cgroups2/controllers/io.hpp"
 #endif // __linux__
 
 #include "slave/paths.hpp"
@@ -2719,6 +2720,15 @@ Try<ResourceStatistics> DockerContainerizerProcess::cgroupsv2Statistics(Containe
 
   // Total unevictable memory.
   usage.set_mem_unevictable_bytes(memoryStats->unevictable.bytes());
+
+  // I/O statistics (optional: io controller may not be enabled on all cgroups).
+  Try<std::vector<cgroups2::io::DeviceStats>> ioStats = cgroups2::io::stats(cgroup);
+  if (ioStats.isSome()) {
+    IoControllerProcess::populateStatistics(*ioStats, &usage);
+  } else {
+    VLOG(1) << "Skipping cgroups v2 I/O stats for container " << containerId
+            << ": " << ioStats.error();
+  }
 
 	// Set current timestamp.
   usage.set_timestamp(Clock::now().secs());

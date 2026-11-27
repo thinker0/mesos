@@ -14,6 +14,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -39,6 +40,8 @@
 
 #include "linux/cgroups2.hpp"
 #include "linux/ebpf.hpp"
+
+#include "slave/containerizer/mesos/isolators/cgroups2/controllers/io.hpp"
 
 #include "tests/containerizer/memory_test_helper.hpp"
 
@@ -77,6 +80,8 @@ protected:
     if (enabled.isError()) {
       return Error("Failed to check enabled controllers: " + enabled.error());
     }
+
+    using ::operator-;
 
     set<string> to_enable(controllers.begin(), controllers.end());
     to_enable = to_enable - *enabled;
@@ -363,6 +368,166 @@ TEST_F(Cgroups2Test, ROOT_CGROUPS2_MemoryStats)
   ASSERT_SOME(cgroups2::create(TEST_CGROUP));
   ASSERT_SOME(cgroups2::controllers::enable(TEST_CGROUP, {"memory"}));
   ASSERT_SOME(cgroups2::memory::stats(TEST_CGROUP));
+}
+
+
+TEST_F(Cgroups2Test, ROOT_CGROUPS2_IoStats)
+{
+  ASSERT_SOME(enable_controllers({"io"}));
+
+  ASSERT_SOME(cgroups2::create(TEST_CGROUP));
+  ASSERT_SOME(cgroups2::controllers::enable(TEST_CGROUP, {"io"}));
+  ASSERT_SOME(cgroups2::io::stats(TEST_CGROUP));
+}
+
+
+TEST(Cgroups2IoStatParseTest, ParseIoStat)
+{
+  const std::string content =
+    "8:0 rbytes=1459200 wbytes=314773504 rios=192 wios=353 dbytes=1024 dios=2\n"
+    "259:0\trbytes=100  wbytes=200\trios=1 wios=2 cost.usage=50 cost.model=linear\r\n"
+    "0:0 rbytes=10\n";
+
+  Try<std::vector<cgroups2::io::DeviceStats>> parsed =
+    cgroups2::io::parse(content);
+  ASSERT_SOME(parsed);
+  ASSERT_EQ(3u, parsed->size());
+
+  EXPECT_EQ(8u, parsed->at(0).device.getMajor());
+  EXPECT_EQ(0u, parsed->at(0).device.getMinor());
+  EXPECT_EQ(1459200u, parsed->at(0).rbytes);
+  EXPECT_EQ(314773504u, parsed->at(0).wbytes);
+  EXPECT_EQ(192u, parsed->at(0).rios);
+  EXPECT_EQ(353u, parsed->at(0).wios);
+  EXPECT_EQ(1024u, parsed->at(0).dbytes);
+  EXPECT_EQ(2u, parsed->at(0).dios);
+
+  EXPECT_EQ(259u, parsed->at(1).device.getMajor());
+  EXPECT_EQ(0u, parsed->at(1).device.getMinor());
+  EXPECT_EQ(100u, parsed->at(1).rbytes);
+  EXPECT_EQ(200u, parsed->at(1).wbytes);
+  EXPECT_EQ(1u, parsed->at(1).rios);
+  EXPECT_EQ(2u, parsed->at(1).wios);
+  EXPECT_EQ(0u, parsed->at(1).dbytes);
+  EXPECT_EQ(0u, parsed->at(1).dios);
+
+  EXPECT_EQ(0u, parsed->at(2).device.getMajor());
+  EXPECT_EQ(0u, parsed->at(2).device.getMinor());
+  EXPECT_EQ(10u, parsed->at(2).rbytes);
+
+  Try<std::vector<cgroups2::io::DeviceStats>> emptyParsed =
+    cgroups2::io::parse("");
+  ASSERT_SOME(emptyParsed);
+  EXPECT_TRUE(emptyParsed->empty());
+
+  EXPECT_ERROR(cgroups2::io::parse("invalid_device rbytes=10\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0 malformed_token\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0 =100\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0 rbytes=\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0 rbytes=-1\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0 rbytes=+100\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0 rbytes=0x10\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0 rbytes=18446744073709551616\n"));
+  EXPECT_ERROR(cgroups2::io::parse("8:0 rbytes=abc\n"));
+}
+
+
+TEST(Cgroups2IoStatParseTest, PopulateStatistics)
+{
+  // Empty input should not populate blkio_statistics.
+  {
+    ResourceStatistics emptyResult;
+    mesos::internal::slave::IoControllerProcess::populateStatistics(
+        {}, &emptyResult);
+    EXPECT_FALSE(emptyResult.has_blkio_statistics());
+  }
+
+  // Overflow saturation check (both intra-device and cross-device).
+  {
+    const std::string maxContent =
+      "8:0 rbytes=18446744073709551615 wbytes=1 rios=18446744073709551615 wios=1\n"
+      "8:16 rbytes=10 rios=10\n";
+    Try<std::vector<cgroups2::io::DeviceStats>> maxParsed =
+      cgroups2::io::parse(maxContent);
+    ASSERT_SOME(maxParsed);
+
+    ResourceStatistics maxResult;
+    mesos::internal::slave::IoControllerProcess::populateStatistics(
+        *maxParsed, &maxResult);
+    ASSERT_TRUE(maxResult.has_blkio_statistics());
+    ASSERT_EQ(3, maxResult.blkio_statistics().throttling_size());
+    EXPECT_EQ(
+        std::numeric_limits<uint64_t>::max(),
+        maxResult.blkio_statistics().throttling(0).io_service_bytes(3).value());
+    EXPECT_EQ(
+        std::numeric_limits<uint64_t>::max(),
+        maxResult.blkio_statistics().throttling(2).io_service_bytes(0).value());
+    EXPECT_EQ(
+        std::numeric_limits<uint64_t>::max(),
+        maxResult.blkio_statistics().throttling(2).io_serviced(0).value());
+  }
+
+  const std::string content =
+    "8:0 rbytes=100 wbytes=200 rios=1 wios=2 dbytes=50 dios=1\n"
+    "8:16 rbytes=300 wbytes=400 rios=3 wios=4 dbytes=0 dios=0\n";
+
+  Try<std::vector<cgroups2::io::DeviceStats>> parsed =
+    cgroups2::io::parse(content);
+  ASSERT_SOME(parsed);
+
+  ResourceStatistics result;
+  mesos::internal::slave::IoControllerProcess::populateStatistics(
+      *parsed, &result);
+
+  ASSERT_TRUE(result.has_blkio_statistics());
+  // 2 per-device entries + 1 total entry.
+  ASSERT_EQ(3, result.blkio_statistics().throttling_size());
+
+  const auto& dev0 = result.blkio_statistics().throttling(0);
+  EXPECT_EQ(8u, dev0.device().major_number());
+  EXPECT_EQ(0u, dev0.device().minor_number());
+  ASSERT_EQ(4, dev0.io_service_bytes_size());
+  EXPECT_EQ(CgroupInfo::Blkio::READ, dev0.io_service_bytes(0).op());
+  EXPECT_EQ(100u, dev0.io_service_bytes(0).value());
+  EXPECT_EQ(CgroupInfo::Blkio::WRITE, dev0.io_service_bytes(1).op());
+  EXPECT_EQ(200u, dev0.io_service_bytes(1).value());
+  EXPECT_EQ(CgroupInfo::Blkio::DISCARD, dev0.io_service_bytes(2).op());
+  EXPECT_EQ(50u, dev0.io_service_bytes(2).value());
+  EXPECT_EQ(CgroupInfo::Blkio::TOTAL, dev0.io_service_bytes(3).op());
+  EXPECT_EQ(350u, dev0.io_service_bytes(3).value());
+  ASSERT_EQ(4, dev0.io_serviced_size());
+  EXPECT_EQ(CgroupInfo::Blkio::READ, dev0.io_serviced(0).op());
+  EXPECT_EQ(1u, dev0.io_serviced(0).value());
+  EXPECT_EQ(CgroupInfo::Blkio::WRITE, dev0.io_serviced(1).op());
+  EXPECT_EQ(2u, dev0.io_serviced(1).value());
+  EXPECT_EQ(CgroupInfo::Blkio::DISCARD, dev0.io_serviced(2).op());
+  EXPECT_EQ(1u, dev0.io_serviced(2).value());
+  EXPECT_EQ(CgroupInfo::Blkio::TOTAL, dev0.io_serviced(3).op());
+  EXPECT_EQ(4u, dev0.io_serviced(3).value());
+
+  const auto& dev1 = result.blkio_statistics().throttling(1);
+  EXPECT_EQ(8u, dev1.device().major_number());
+  EXPECT_EQ(16u, dev1.device().minor_number());
+  ASSERT_EQ(4, dev1.io_service_bytes_size());
+  EXPECT_EQ(300u, dev1.io_service_bytes(0).value()); // READ
+  EXPECT_EQ(400u, dev1.io_service_bytes(1).value()); // WRITE
+  EXPECT_EQ(0u, dev1.io_service_bytes(2).value());   // DISCARD
+  EXPECT_EQ(700u, dev1.io_service_bytes(3).value()); // TOTAL
+  ASSERT_EQ(4, dev1.io_serviced_size());
+  EXPECT_EQ(3u, dev1.io_serviced(0).value());        // READ
+  EXPECT_EQ(4u, dev1.io_serviced(1).value());        // WRITE
+  EXPECT_EQ(0u, dev1.io_serviced(2).value());        // DISCARD
+  EXPECT_EQ(7u, dev1.io_serviced(3).value());        // TOTAL
+
+  const auto& total = result.blkio_statistics().throttling(2);
+  EXPECT_FALSE(total.has_device());
+  ASSERT_EQ(1, total.io_service_bytes_size());
+  EXPECT_EQ(CgroupInfo::Blkio::TOTAL, total.io_service_bytes(0).op());
+  EXPECT_EQ(1050u, total.io_service_bytes(0).value());
+  ASSERT_EQ(1, total.io_serviced_size());
+  EXPECT_EQ(CgroupInfo::Blkio::TOTAL, total.io_serviced(0).op());
+  EXPECT_EQ(11u, total.io_serviced(0).value());
 }
 
 

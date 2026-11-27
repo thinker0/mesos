@@ -18,7 +18,9 @@
 #define __IO_HPP__
 
 #include <string>
+#include <vector>
 
+#include "linux/cgroups2.hpp"
 #include "slave/containerizer/mesos/isolators/cgroups2/controller.hpp"
 
 namespace mesos {
@@ -34,6 +36,16 @@ public:
   ~IoControllerProcess() override = default;
 
   std::string name() const override;
+
+  process::Future<ResourceStatistics> usage(
+      const ContainerID& containerId,
+      const std::string& cgroup) override;
+
+  // Populate `ResourceStatistics::blkio_statistics` from cgroups v2 `io.stat`
+  // per-device stats.
+  static void populateStatistics(
+      const std::vector<cgroups2::io::DeviceStats>& stats,
+      ResourceStatistics* result);
 
 private:
   IoControllerProcess(const Flags& flags);

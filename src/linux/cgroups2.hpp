@@ -17,6 +17,7 @@
 #ifndef __CGROUPS_V2_HPP__
 #define __CGROUPS_V2_HPP__
 
+#include <cstdint>
 #include <memory>
 #include <set>
 #include <string>
@@ -492,6 +493,36 @@ bool normalized(const std::vector<Entry>& entries);
 std::vector<Entry> normalize(const std::vector<Entry>& entries);
 
 } // namespace devices {
+
+namespace io {
+
+using cgroups::blkio::Device;
+
+// I/O usage statistics for a single block device from 'io.stat'.
+//
+// https://docs.kernel.org/admin-guide/cgroup-v2.html#io-interface-files
+struct DeviceStats
+{
+  explicit DeviceStats(const Device& _device) : device(_device) {}
+
+  Device device;
+  uint64_t rbytes = 0;
+  uint64_t wbytes = 0;
+  uint64_t rios = 0;
+  uint64_t wios = 0;
+  uint64_t dbytes = 0;
+  uint64_t dios = 0;
+};
+
+
+// Parse the contents of an 'io.stat' control file.
+Try<std::vector<DeviceStats>> parse(const std::string& content);
+
+
+// Get the I/O usage statistics for a cgroup.
+Try<std::vector<DeviceStats>> stats(const std::string& cgroup);
+
+} // namespace io {
 
 } // namespace cgroups2 {
 

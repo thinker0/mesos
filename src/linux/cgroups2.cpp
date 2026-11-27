@@ -18,6 +18,7 @@
 
 #include "linux/cgroups2.hpp"
 
+#include <algorithm>
 #include <iterator>
 #include <ostream>
 #include <set>
@@ -32,11 +33,13 @@
 #include <process/owned.hpp>
 
 #include <stout/adaptor.hpp>
+#include <stout/foreach.hpp>
 #include <stout/linkedhashmap.hpp>
 #include <stout/none.hpp>
 #include <stout/numify.hpp>
 #include <stout/os.hpp>
 #include <stout/path.hpp>
+#include <stout/strings.hpp>
 #include <stout/unreachable.hpp>
 #include <stout/stringify.hpp>
 #include <stout/try.hpp>
@@ -1762,5 +1765,114 @@ vector<Entry> normalize(const vector<Entry>& to_normalize)
 }
 
 } // namespace devices {
+
+namespace io {
+
+namespace control {
+
+const string STAT = "io.stat";
+
+} // namespace control {
+
+
+Try<vector<DeviceStats>> parse(const string& content)
+{
+  vector<DeviceStats> result;
+  const vector<string> lines = strings::split(content, "\n");
+
+  foreach (const string& line, lines) {
+    const string trimmed = strings::trim(line);
+    if (trimmed.empty()) {
+      continue;
+    }
+
+    const vector<string> tokens = strings::tokenize(trimmed, " \t");
+    if (tokens.size() < 2) {
+      return Error(
+          "Missing I/O statistics in 'io.stat' line: '" + trimmed + "'");
+    }
+
+    Try<Device> device = Device::parse(tokens[0]);
+    if (device.isError()) {
+      return Error(
+          "Failed to parse device in 'io.stat': " + device.error());
+    }
+
+    DeviceStats stats(*device);
+
+    for (size_t i = 1; i < tokens.size(); ++i) {
+      const vector<string> pair = strings::split(tokens[i], "=", 2);
+      if (pair.size() != 2 || pair[0].empty() || pair[1].empty()) {
+        return Error(
+            "Invalid key=value token in 'io.stat': '" + tokens[i] + "'");
+      }
+
+      const string& key = pair[0];
+      const string& rawValue = pair[1];
+
+      auto parseUint64 = [&key, &rawValue]() -> Try<uint64_t> {
+        if (!std::all_of(
+                rawValue.begin(),
+                rawValue.end(),
+                [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+          return Error(
+              "Invalid unsigned integer for '" + key + "' in 'io.stat': '" +
+              rawValue + "'");
+        }
+        Try<uint64_t> value = numify<uint64_t>(rawValue);
+        if (value.isError()) {
+          return Error(
+              "Failed to parse value for '" + key + "' in 'io.stat': " +
+              value.error());
+        }
+        return *value;
+      };
+
+      if (key == "rbytes") {
+        Try<uint64_t> v = parseUint64();
+        if (v.isError()) { return Error(v.error()); }
+        stats.rbytes = *v;
+      } else if (key == "wbytes") {
+        Try<uint64_t> v = parseUint64();
+        if (v.isError()) { return Error(v.error()); }
+        stats.wbytes = *v;
+      } else if (key == "rios") {
+        Try<uint64_t> v = parseUint64();
+        if (v.isError()) { return Error(v.error()); }
+        stats.rios = *v;
+      } else if (key == "wios") {
+        Try<uint64_t> v = parseUint64();
+        if (v.isError()) { return Error(v.error()); }
+        stats.wios = *v;
+      } else if (key == "dbytes") {
+        Try<uint64_t> v = parseUint64();
+        if (v.isError()) { return Error(v.error()); }
+        stats.dbytes = *v;
+      } else if (key == "dios") {
+        Try<uint64_t> v = parseUint64();
+        if (v.isError()) { return Error(v.error()); }
+        stats.dios = *v;
+      }
+      // Unknown kernel fields (including non-numeric metadata) are ignored.
+    }
+
+    result.push_back(stats);
+  }
+
+  return result;
+}
+
+
+Try<vector<DeviceStats>> stats(const string& cgroup)
+{
+  Try<string> contents = cgroups2::read<string>(cgroup, control::STAT);
+  if (contents.isError()) {
+    return Error("Failed to read 'io.stat': " + contents.error());
+  }
+
+  return parse(*contents);
+}
+
+} // namespace io {
 
 } // namespace cgroups2 {

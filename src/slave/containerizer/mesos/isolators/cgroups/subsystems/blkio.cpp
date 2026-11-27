@@ -116,7 +116,8 @@ Future<ResourceStatistics> BlkioSubsystemProcess::usage(
     return Failure("Could not determine kernel version");
   }
 
-  if (version.get() < Version(5, 0, 0)) {
+  if (version.get() < Version(5, 0, 0) &&
+      cgroups::exists(hierarchy, cgroup, "blkio.time")) {
     Try<vector<cgroups::blkio::Value>> time = cfq::time(hierarchy, cgroup);
     if (time.isError()) {
       return Failure(time.error());

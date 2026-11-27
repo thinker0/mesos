@@ -135,6 +135,13 @@ Try<Isolator*> Cgroups2IsolatorProcess::create(
     }
   }
 
+  // Normalize "blkio" alias to canonical controller name "io" so that
+  // "--isolation=cgroups/blkio" or "--isolation=cgroups/all" registers a single
+  // IoControllerProcess under the canonical "io" key.
+  if (controllersToCreate.erase("blkio") > 0) {
+    controllersToCreate.insert("io");
+  }
+
   foreach (const string& controllerName, controllersToCreate) {
     if (creators.count(controllerName) == 0
         && creatorsWithDeviceManager.count(controllerName) == 0) {
