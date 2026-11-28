@@ -178,7 +178,7 @@ set(CPACK_PACKAGE_VENDOR ${CPACK_PACKAGE_MAINTAINER})
 # RPM Specific configurations
 if(OS_DISTRIBUTION MATCHES "^centos7" OR OS_DISTRIBUTION MATCHES "^rocky")
   # Since we disable AUTOREQ to ignore bundled .so files, we must specify system deps
-  set(CPACK_RPM_PACKAGE_REQUIRES "apr, cyrus-sasl-lib, libcurl, zlib, epel-release")
+  set(CPACK_RPM_PACKAGE_REQUIRES "apr, cyrus-sasl-lib, libcurl, subversion-libs, zlib, epel-release")
   set(CPACK_RPM_PACKAGE_OBSOLETES "protobuf-compiler")
 
   # CPack emits empty scriptlet stubs unless told otherwise, so the ldconfig the pre-CPack rpm ran
