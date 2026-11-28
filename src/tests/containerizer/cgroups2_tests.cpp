@@ -34,6 +34,7 @@
 #include <stout/foreach.hpp>
 #include <stout/gtest.hpp>
 #include <stout/os.hpp>
+#include <stout/path.hpp>
 #include <stout/set.hpp>
 #include <stout/tests/utils.hpp>
 #include <stout/try.hpp>
@@ -368,6 +369,60 @@ TEST_F(Cgroups2Test, ROOT_CGROUPS2_MemoryStats)
   ASSERT_SOME(cgroups2::create(TEST_CGROUP));
   ASSERT_SOME(cgroups2::controllers::enable(TEST_CGROUP, {"memory"}));
   ASSERT_SOME(cgroups2::memory::stats(TEST_CGROUP));
+}
+
+
+TEST_F(Cgroups2Test, ROOT_CGROUPS2_MemoryPeak)
+{
+  ASSERT_SOME(enable_controllers({"memory"}));
+
+  ASSERT_SOME(cgroups2::create(TEST_CGROUP));
+  ASSERT_SOME(cgroups2::controllers::enable(TEST_CGROUP, {"memory"}));
+
+  EXPECT_ERROR(cgroups2::memory::peak(cgroups2::ROOT_CGROUP));
+
+  const string peakPath = path::join(cgroups2::path(TEST_CGROUP), "memory.peak");
+  if (os::exists(peakPath)) {
+    EXPECT_SOME(cgroups2::memory::peak(TEST_CGROUP));
+  } else {
+    EXPECT_NONE(cgroups2::memory::peak(TEST_CGROUP));
+  }
+}
+
+
+TEST_F(TemporaryDirectoryTest, Cgroups2MemoryPeakRootAndMockFile)
+{
+  EXPECT_ERROR(cgroups2::memory::peak(cgroups2::ROOT_CGROUP));
+
+  // Nonexistent cgroup directory returns Error (not None).
+  EXPECT_ERROR(cgroups2::memory::peak(path::join(sandbox.get(), "nonexistent")));
+
+  // Existing cgroup directory missing memory.peak returns None (kernels < 5.19).
+  EXPECT_NONE(cgroups2::memory::peak(sandbox.get()));
+
+  // Valid memory.peak returns parsed Bytes.
+  const string peakFile = path::join(sandbox.get(), "memory.peak");
+  ASSERT_SOME(os::write(peakFile, "0\n"));
+  EXPECT_SOME_EQ(Bytes(0), cgroups2::memory::peak(sandbox.get()));
+
+  ASSERT_SOME(os::write(peakFile, "1048576\n"));
+  EXPECT_SOME_EQ(Bytes(1048576), cgroups2::memory::peak(sandbox.get()));
+
+  // Empty, negative, hex, overflow, and non-numeric values return Error.
+  ASSERT_SOME(os::write(peakFile, ""));
+  EXPECT_ERROR(cgroups2::memory::peak(sandbox.get()));
+
+  ASSERT_SOME(os::write(peakFile, "-1\n"));
+  EXPECT_ERROR(cgroups2::memory::peak(sandbox.get()));
+
+  ASSERT_SOME(os::write(peakFile, "0x10\n"));
+  EXPECT_ERROR(cgroups2::memory::peak(sandbox.get()));
+
+  ASSERT_SOME(os::write(peakFile, "18446744073709551616\n"));
+  EXPECT_ERROR(cgroups2::memory::peak(sandbox.get()));
+
+  ASSERT_SOME(os::write(peakFile, "not_a_number\n"));
+  EXPECT_ERROR(cgroups2::memory::peak(sandbox.get()));
 }
 
 

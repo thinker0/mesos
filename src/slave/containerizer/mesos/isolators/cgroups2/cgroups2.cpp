@@ -691,15 +691,15 @@ Future<Nothing> Cgroups2IsolatorProcess::isolate(
     return Failure("Unknown container '" + stringify(containerId) + "'");
   }
 
-  if (infos[containerId]->isolate) {
+  if (!infos[containerId]->isolate) {
     return Nothing();
   }
 
   vector<Future<Nothing>> isolates;
 
-  // Move the process into the container's cgroup.
-  if (infos.contains(containerId)) {
-    foreachvalue (const Owned<Controller> controller, controllers) {
+  // Isolate the process across enabled controllers.
+  foreachvalue (const Owned<Controller>& controller, controllers) {
+    if (infos[containerId]->controllers.contains(controller->name())) {
       isolates.push_back(controller->isolate(
           containerId,
           infos[containerId]->cgroup,
@@ -730,7 +730,7 @@ Future<Nothing> Cgroups2IsolatorProcess::_isolate(
   }
 
   if (!errors.empty()) {
-    return Failure("Failed to prepare controllers: "
+    return Failure("Failed to isolate controllers: "
                    + strings::join(", ", errors));
   }
 

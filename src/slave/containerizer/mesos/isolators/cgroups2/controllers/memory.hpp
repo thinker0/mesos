@@ -84,6 +84,13 @@ private:
     // Check if the hard memory limit has been updated for the container.
     // Also true if the container was recovered.
     bool hardLimitUpdated = false;
+
+    // Indicates if this container is a command task.
+    bool isCommandTask = false;
+
+    // Memory request recorded during update(), used to detect burstable
+    // containers (memRequest < hardLimit) during isolate().
+    Option<Bytes> memRequest;
   };
 
   MemoryControllerProcess(

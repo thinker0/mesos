@@ -21,6 +21,8 @@
 #include <process/pid.hpp>
 
 #include <stout/bytes.hpp>
+#include <stout/os.hpp>
+#include <stout/path.hpp>
 
 #include "common/protobuf_utils.hpp"
 
@@ -28,6 +30,7 @@
 
 #include "slave/containerizer/mesos/isolators/cgroups2/constants.hpp"
 #include "slave/containerizer/mesos/isolators/cgroups2/controllers/memory.hpp"
+#include "slave/containerizer/mesos/utils.hpp"
 
 using process::Failure;
 using process::Future;
@@ -83,6 +86,7 @@ Future<Nothing> MemoryControllerProcess::prepare(
   }
 
   infos.put(containerId, Info());
+  infos[containerId].isCommandTask = containerConfig.has_task_info();
 
   oomListen(containerId, cgroup);
 
@@ -99,8 +103,52 @@ Future<Nothing> MemoryControllerProcess::isolate(
     return Failure("Unknown container");
   }
 
-  // TODO(dleamy): Implement manual OOM score adjustment, similar to as it done
-  //               in the cgroups v1 isolator.
+  if (pid <= 0) {
+    return Failure("Invalid pid: " + stringify(pid));
+  }
+
+  // Adjust '/proc/<pid>/oom_score_adj' for burstable command or nested task
+  // containers (memory request < hard limit) so they are preferentially
+  // OOM-killed when consuming more memory than requested, matching cgroups v1.
+  if (infos[containerId].isCommandTask || containerId.has_parent()) {
+    Bytes softLimit;
+    if (infos[containerId].memRequest.isSome()) {
+      softLimit = infos[containerId].memRequest.get();
+    } else {
+      Try<Bytes> low = cgroups2::memory::low(cgroup);
+      if (low.isError()) {
+        return Failure("Failed to read 'memory.low': " + low.error());
+      }
+      softLimit = low.get();
+    }
+
+    Result<Bytes> hardLimit = cgroups2::memory::max(cgroup);
+    if (hardLimit.isError()) {
+      return Failure(
+          "Failed to read 'memory.max': " + hardLimit.error());
+    }
+
+    if (softLimit > Bytes(0) &&
+        (hardLimit.isNone() || softLimit < hardLimit.get())) {
+      Try<int> oomScoreAdj = calculateOOMScoreAdj(softLimit);
+      if (oomScoreAdj.isError()) {
+        return Failure(
+            "Failed to calculate OOM score adjustment: " + oomScoreAdj.error());
+      }
+
+      const string oomScoreAdjPath =
+        path::join("/proc", stringify(pid), "oom_score_adj");
+
+      Try<Nothing> write =
+        os::write(oomScoreAdjPath, stringify(oomScoreAdj.get()));
+      if (write.isError()) {
+        return Failure("Failed to set OOM score adjustment: " + write.error());
+      }
+
+      LOG(INFO) << "Set " << oomScoreAdjPath << " to " << oomScoreAdj.get()
+                << " for container " << containerId;
+    }
+  }
 
   return Nothing();
 }
@@ -150,6 +198,7 @@ Future<Nothing> MemoryControllerProcess::update(
   }
 
   Bytes memory = *resourceRequests.mem();
+  infos[containerId].memRequest = std::max(memory, CGROUPS2_MIN_MEMORY);
 
   // An explicit memory limit update represents the memory assigned to the
   // running container, not merely an accounting limit. Apply it to both
@@ -336,8 +385,25 @@ void MemoryControllerProcess::oomed(
   ostringstream limitMessage;
   limitMessage << "Memory limit exceeded: ";
 
-  // TODO(dleamy): Report the peak memory usage of the container. The
-  // 'memory.peak' control is only available on newer Linux kernels.
+  Result<Bytes> hardLimit = cgroups2::memory::max(cgroup);
+  if (hardLimit.isError()) {
+    LOG(ERROR) << "Failed to get hard memory limit for container "
+               << containerId << ": " << hardLimit.error();
+  } else if (hardLimit.isNone()) {
+    LOG(ERROR) << "Unexpected OOM for container " << containerId
+               << ": no memory hard limit set";
+  } else {
+    limitMessage << "Requested: " << *hardLimit << " ";
+  }
+
+  // Report peak memory usage if the kernel supports 'memory.peak' (Linux >= 5.19).
+  Result<Bytes> peakUsage = cgroups2::memory::peak(cgroup);
+  if (peakUsage.isError()) {
+    LOG(ERROR) << "Failed to get peak memory usage for container "
+               << containerId << ": " << peakUsage.error();
+  } else if (peakUsage.isSome()) {
+    limitMessage << "Maximum Used: " << *peakUsage << "\n";
+  }
 
   // Report memory statistics if successfully retrieved.
   Try<Stats> stats = cgroups2::memory::stats(cgroup);
@@ -353,27 +419,20 @@ void MemoryControllerProcess::oomed(
 
   LOG(INFO) << limitMessage.str();
 
-  Result<Bytes> hardLimit = cgroups2::memory::max(cgroup);
-  if (hardLimit.isError()) {
-    LOG(ERROR) << "Failed to get hard memory limit for container "
-               << containerId << ": " << hardLimit.error();
-  } else if (hardLimit.isNone()) {
-    LOG(ERROR) << "Unexpected OOM for container " << containerId
-               << ": no memory hard limit set";
-  }
-
   // Complete the container limitation promise with a memory resource
-  // limitation.
+  // limitation. Prefer peak memory usage when available, falling back to the
+  // hard memory limit on kernels without 'memory.peak'.
   //
   // TODO(jieyu): This is not accurate if the memory resource is from
   // a non-star role or spans roles (e.g., "*" and "role"). Ideally,
   // we should save the resources passed in and report it here.
-  //
-  // TODO(dleamy): We report the hard limit because not all machines have
-  // access to 'memory.peak', the peak memory usage of the cgroup.
-  double megabytes = hardLimit.isSome()
-                      ? (double)hardLimit->bytes() / Bytes::MEGABYTES : 0;
-  Resources memory = *Resources::parse( "mem", stringify(megabytes), "*");
+  double megabytes = 0;
+  if (peakUsage.isSome()) {
+    megabytes = static_cast<double>(peakUsage->bytes()) / Bytes::MEGABYTES;
+  } else if (hardLimit.isSome()) {
+    megabytes = static_cast<double>(hardLimit->bytes()) / Bytes::MEGABYTES;
+  }
+  Resources memory = *Resources::parse("mem", stringify(megabytes), "*");
 
   infos[containerId].limitation.set(
     protobuf::slave::createContainerLimitation(

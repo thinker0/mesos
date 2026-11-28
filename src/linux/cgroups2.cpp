@@ -862,6 +862,7 @@ const string LOW = "memory.low";
 const string HIGH = "memory.high";
 const string MAX = "memory.max";
 const string MIN = "memory.min";
+const string PEAK = "memory.peak";
 const string STAT = "memory.stat";
 
 namespace stat {
@@ -1249,6 +1250,45 @@ Try<Stats> stats(const string& cgroup)
   }
 
   return control::stat::parse(*contents);
+}
+
+
+Result<Bytes> peak(const string& cgroup)
+{
+  if (cgroup == ROOT_CGROUP) {
+    return Error("Operation not supported for the root cgroup");
+  }
+
+  const string cgroupPath = cgroups2::path(cgroup);
+  if (!os::stat::isdir(cgroupPath)) {
+    return Error("Cgroup '" + cgroup + "' does not exist");
+  }
+
+  const string peakPath = path::join(cgroupPath, control::PEAK);
+  if (!os::exists(peakPath)) {
+    return None();
+  }
+
+  Try<string> contents = cgroups2::read<string>(cgroup, control::PEAK);
+  if (contents.isError()) {
+    return Error("Failed to read 'memory.peak': " + contents.error());
+  }
+
+  const string trimmed = strings::trim(*contents);
+  if (trimmed.empty() ||
+      !std::all_of(
+          trimmed.begin(),
+          trimmed.end(),
+          [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+    return Error("Invalid 'memory.peak' value: '" + trimmed + "'");
+  }
+
+  Try<uint64_t> bytes = numify<uint64_t>(trimmed);
+  if (bytes.isError()) {
+    return Error("Failed to parse 'memory.peak': " + bytes.error());
+  }
+
+  return Bytes(*bytes);
 }
 
 } // namespace memory {

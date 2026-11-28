@@ -460,6 +460,13 @@ Result<Bytes> high(const std::string& cgroup);
 // Cannot be used for the root cgroup.
 Try<Stats> stats(const std::string& cgroup);
 
+
+// Get the peak memory usage recorded for a cgroup and its descendants.
+// Returns None if the kernel does not expose 'memory.peak' (Linux < 5.19).
+//
+// Cannot be used for the root cgroup.
+Result<Bytes> peak(const std::string& cgroup);
+
 } // namespace memory {
 
 namespace devices {
